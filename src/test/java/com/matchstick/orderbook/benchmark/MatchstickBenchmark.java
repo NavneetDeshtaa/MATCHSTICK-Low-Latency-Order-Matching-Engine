@@ -18,12 +18,12 @@ import com.matchstick.orderbook.pipeline.IngressPublisher;
 import com.matchstick.orderbook.pool.SequenceGenerator;
 import com.matchstick.orderbook.pool.TradePool;
 import com.sun.management.ThreadMXBean;
+import org.HdrHistogram.Histogram;
 
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -32,10 +32,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * End-to-end latency, throughput, and allocation benchmark across Phases 1–5.
+ * End-to-end latency, throughput, and allocation benchmark across Phases 1–5
+ * powered by fixed-memory {@link Histogram} (HdrHistogram).
  */
 public class MatchstickBenchmark {
 
+    private static final long MAX_HIST_NS = 60_000_000_000L; // 60 seconds
+    private static final int HIST_SIG_FIGS = 3;
     private static final ThreadMXBean THREAD_MX_BEAN = (ThreadMXBean) ManagementFactory.getThreadMXBean();
 
     static {
@@ -46,7 +49,7 @@ public class MatchstickBenchmark {
 
     public static void main(String[] args) throws Exception {
         System.out.println("=================================================================");
-        System.out.println(" MATCHSTICK EXCHANGE BENCHMARK (Java " + System.getProperty("java.version")
+        System.out.println(" MATCHSTICK EXCHANGE BENCHMARK [HdrHistogram] (Java " + System.getProperty("java.version")
                 + ", CPUs=" + Runtime.getRuntime().availableProcessors() + ")");
         System.out.println("=================================================================");
 
@@ -57,6 +60,15 @@ public class MatchstickBenchmark {
         benchmarkPhase5FixParserAndWebSocket();
 
         System.out.println("=================================================================");
+    }
+
+    private static Histogram newHistogram() {
+        return new Histogram(1L, MAX_HIST_NS, HIST_SIG_FIGS);
+    }
+
+    private static void recordNs(Histogram hist, long elapsedNs) {
+        long clamped = elapsedNs < 0L ? 0L : Math.min(elapsedNs, MAX_HIST_NS);
+        hist.recordValue(clamped);
     }
 
     private static void benchmarkPhase1OrderBook() {
@@ -77,8 +89,8 @@ public class MatchstickBenchmark {
             book.cancelOrder(o.getOrderId());
         }
 
-        long[] addLat = new long[samples];
-        long[] cancelLat = new long[samples];
+        Histogram addHist = newHistogram();
+        Histogram cancelHist = newHistogram();
 
         long totalStart = System.nanoTime();
         for (int i = 0; i < samples; i++) {
@@ -86,7 +98,7 @@ public class MatchstickBenchmark {
             long t0 = System.nanoTime();
             book.addOrder(o);
             long t1 = System.nanoTime();
-            addLat[i] = t1 - t0;
+            recordNs(addHist, t1 - t0);
         }
         long addElapsed = System.nanoTime() - totalStart;
 
@@ -96,12 +108,12 @@ public class MatchstickBenchmark {
             long t0 = System.nanoTime();
             book.cancelOrder(id);
             long t1 = System.nanoTime();
-            cancelLat[i] = t1 - t0;
+            recordNs(cancelHist, t1 - t0);
         }
         long cancelElapsed = System.nanoTime() - cancelStart;
 
-        printStats("Phase 1: OrderBook.addOrder()", addLat, addElapsed);
-        printStats("Phase 1: OrderBook.cancelOrder() [O(1)]", cancelLat, cancelElapsed);
+        printStats("Phase 1: OrderBook.addOrder()", addHist, addElapsed);
+        printStats("Phase 1: OrderBook.cancelOrder() [O(1)]", cancelHist, cancelElapsed);
     }
 
     private static void benchmarkPhase2MatchingEngine() {
@@ -127,7 +139,7 @@ public class MatchstickBenchmark {
             engine.onNewOrder(taker);
         }
 
-        long[] matchLat = new long[samples];
+        Histogram matchHist = newHistogram();
         long tid = Thread.currentThread().getId();
         long matchAllocTotal = 0L;
         long start = System.nanoTime();
@@ -143,13 +155,13 @@ public class MatchstickBenchmark {
             engine.onNewOrder(taker);
             long t1 = System.nanoTime();
             long b1 = THREAD_MX_BEAN.getThreadAllocatedBytes(tid);
-            matchLat[i] = t1 - t0;
+            recordNs(matchHist, t1 - t0);
             matchAllocTotal += (b1 - b0);
         }
 
         long elapsed = System.nanoTime() - start;
 
-        printStats("Phase 2: MatchingEngine.onNewOrder() [Cross & Fill]", matchLat, elapsed);
+        printStats("Phase 2: MatchingEngine.onNewOrder() [Cross & Fill]", matchHist, elapsed);
         System.out.printf("   -> Hot-path matching heap allocation across %,d matches: %d bytes (%.2f B/match)%n",
                 samples, matchAllocTotal, (double) matchAllocTotal / samples);
     }
@@ -160,7 +172,10 @@ public class MatchstickBenchmark {
         final int mutexPerThread = 25_000; // 400,000 total
         MatchingEngine lockedEngine = new MatchingEngine("AAPL");
         Object lock = new Object();
-        long[][] mutexLat = new long[mutexThreads][mutexPerThread];
+        Histogram[] threadHists = new Histogram[mutexThreads];
+        for (int t = 0; t < mutexThreads; t++) {
+            threadHists[t] = newHistogram();
+        }
 
         ExecutorService pool = Executors.newFixedThreadPool(mutexThreads);
         CountDownLatch start1 = new CountDownLatch(1);
@@ -171,6 +186,7 @@ public class MatchstickBenchmark {
             pool.submit(() -> {
                 try {
                     start1.await();
+                    Histogram localHist = threadHists[tid];
                     long base = (long) tid * mutexPerThread + 1L;
                     for (int i = 0; i < mutexPerThread; i++) {
                         Side side = ((i + tid) % 2 == 0) ? Side.BUY : Side.SELL;
@@ -180,7 +196,7 @@ public class MatchstickBenchmark {
                         synchronized (lock) {
                             lockedEngine.onNewOrder(o);
                         }
-                        mutexLat[tid][i] = System.nanoTime() - t0;
+                        recordNs(localHist, System.nanoTime() - t0);
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
@@ -195,41 +211,26 @@ public class MatchstickBenchmark {
         long mutexElapsed = System.nanoTime() - mutexStart;
         pool.shutdownNow();
 
-        long[] flatMutex = flatten(mutexLat, mutexThreads * mutexPerThread);
-        printStats("Phase 2 Contention: Synchronized Lock (16 threads, 400k orders)", flatMutex, mutexElapsed);
+        Histogram mergedMutex = newHistogram();
+        for (Histogram h : threadHists) {
+            mergedMutex.add(h);
+        }
+        printStats("Phase 2 Contention: Synchronized Lock (16 threads, 400k)", mergedMutex, mutexElapsed);
 
         // B. Phase 3 Lock-Free Disruptor Pipeline (8 producer threads, 400k orders)
         final int prodThreads = 8;
         final int prodPerThread = 50_000; // 400,000 total
         final int totalDisruptor = prodThreads * prodPerThread;
-        long[] endToEndLat = new long[totalDisruptor];
-        AtomicInteger latIdx = new AtomicInteger(0);
 
-        // Capture latency at the matching consumer using Order.timestamp as submission nanoTime
         EnginePartition partition = new EnginePartition(
-                "AAPL",
-                TradeListener.NO_OP,
-                new OrderLifecycleListener() {
-                    @Override
-                    public void onOrderFullyFilled(Order order) {
-                        int idx = latIdx.getAndIncrement();
-                        if (idx < endToEndLat.length) {
-                            endToEndLat[idx] = System.nanoTime() - order.getTimestamp();
-                        }
-                    }
-                },
-                65_536,
-                65_536
-        );
+                "AAPL", TradeListener.NO_OP, OrderLifecycleListener.NO_OP, 65_536, 65_536);
         partition.start();
 
-        // Warmup pipeline
         for (int i = 1; i <= 10_000; i++) {
             partition.submitNewOrder(new Order(i, 10000, 10, System.nanoTime(),
                     (i % 2 == 0) ? Side.BUY : Side.SELL, "AAPL"));
         }
         partition.awaitProcessed(10_000L, 5_000);
-        latIdx.set(0);
 
         ExecutorService prodPool = Executors.newFixedThreadPool(prodThreads);
         CountDownLatch start2 = new CountDownLatch(1);
@@ -243,8 +244,7 @@ public class MatchstickBenchmark {
                     long base = 100_000L + (long) tid * prodPerThread;
                     for (int i = 0; i < prodPerThread; i++) {
                         Side side = ((i + tid) % 2 == 0) ? Side.BUY : Side.SELL;
-                        int price = 10000;
-                        partition.submitNewOrder(new Order(base + i, price, 10, System.nanoTime(), side, "AAPL"));
+                        partition.submitNewOrder(new Order(base + i, 10000, 10, System.nanoTime(), side, "AAPL"));
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
@@ -262,25 +262,22 @@ public class MatchstickBenchmark {
         prodPool.shutdownNow();
         partition.shutdown();
 
-        int recorded = Math.min(latIdx.get(), endToEndLat.length);
         System.out.printf("Phase 3: Disruptor Burst Throughput (8 threads, %,d orders): %,.0f ops/sec (%.2f ms)%n",
                 totalDisruptor, totalDisruptor / (pipeElapsed / 1e9), pipeElapsed / 1e6);
 
         // C. Uncongested Paced Pipeline Hop Latency (submit -> Disruptor -> MatchingEngine)
         final int pacedSamples = 10_000;
-        long[] pacedLat = new long[pacedSamples];
-        AtomicInteger pacedIdx = new AtomicInteger(0);
+        Histogram pacedHist = newHistogram();
+        AtomicInteger pacedCount = new AtomicInteger(0);
+
         EnginePartition pacedPartition = new EnginePartition(
                 "AAPL",
                 TradeListener.NO_OP,
                 new OrderLifecycleListener() {
                     @Override
                     public void onOrderFullyFilled(Order order) {
-                        if (order.getSide() == Side.BUY) {
-                            int idx = pacedIdx.getAndIncrement();
-                            if (idx < pacedSamples) {
-                                pacedLat[idx] = System.nanoTime() - order.getTimestamp();
-                            }
+                        if (order.getSide() == Side.BUY && pacedCount.getAndIncrement() >= 5_000) {
+                            recordNs(pacedHist, System.nanoTime() - order.getTimestamp());
                         }
                     }
                 },
@@ -293,7 +290,6 @@ public class MatchstickBenchmark {
             pacedPartition.submitNewOrder(new Order(i * 2L, 10000, 10, System.nanoTime(), Side.BUY, "AAPL"));
         }
         pacedPartition.awaitProcessed(10_000L, 5_000);
-        pacedIdx.set(0);
 
         long pacedStart = System.nanoTime();
         for (int i = 0; i < pacedSamples; i++) {
@@ -306,7 +302,7 @@ public class MatchstickBenchmark {
         long pacedElapsed = System.nanoTime() - pacedStart;
         pacedPartition.shutdown();
 
-        printStats("Phase 3: Disruptor Uncongested Hop Latency", Arrays.copyOf(pacedLat, pacedIdx.get()), pacedElapsed);
+        printStats("Phase 3: Disruptor Uncongested Hop Latency", pacedHist, pacedElapsed);
     }
 
     private static void benchmarkPhase4PersistenceAndRecovery() throws IOException {
@@ -346,7 +342,6 @@ public class MatchstickBenchmark {
             long snapBytes = Files.size(tempDir.resolve("snapshot.bin"));
             partition.shutdown();
 
-            // Cold recovery from empty snapshot (full 50,000 event WAL replay)
             Files.deleteIfExists(tempDir.resolve("snapshot.bin"));
             long recStart = System.nanoTime();
             RecoveryResult recovered = new PartitionRecovery("AAPL", tempDir).recover();
@@ -382,7 +377,7 @@ public class MatchstickBenchmark {
         }
 
         final int samples = 500_000;
-        long[] parseLat = new long[samples];
+        Histogram parseHist = newHistogram();
         long tid = Thread.currentThread().getId();
         long bytesBefore = THREAD_MX_BEAN.getThreadAllocatedBytes(tid);
         long start = System.nanoTime();
@@ -390,16 +385,15 @@ public class MatchstickBenchmark {
         for (int i = 0; i < samples; i++) {
             long t0 = System.nanoTime();
             parser.parse(sampleFix, msg);
-            parseLat[i] = System.nanoTime() - t0;
+            recordNs(parseHist, System.nanoTime() - t0);
         }
 
         long elapsed = System.nanoTime() - start;
         long allocBytes = THREAD_MX_BEAN.getThreadAllocatedBytes(tid) - bytesBefore;
 
-        printStats("Phase 5: FixMessageParser.parse()", parseLat, elapsed);
+        printStats("Phase 5: FixMessageParser.parse()", parseHist, elapsed);
         System.out.printf("   -> Heap allocation across %,d FIX parses: %d bytes%n", samples, allocBytes);
 
-        // WebSocket frame broadcast throughput with no stalled clients
         try (MarketDataWebSocketServer ws = new MarketDataWebSocketServer(0, 64, 0)) {
             ws.start();
             String json = "{\"type\":\"TRADE\",\"symbol\":\"AAPL\",\"tradeId\":1,\"price\":15000,\"quantity\":100}";
@@ -413,25 +407,14 @@ public class MatchstickBenchmark {
         }
     }
 
-    private static long[] flatten(long[][] matrix, int total) {
-        long[] flat = new long[total];
-        int idx = 0;
-        for (long[] row : matrix) {
-            System.arraycopy(row, 0, flat, idx, row.length);
-            idx += row.length;
-        }
-        return flat;
-    }
-
-    private static void printStats(String name, long[] latenciesNs, long totalElapsedNs) {
-        Arrays.sort(latenciesNs);
-        int n = latenciesNs.length;
-        long p50 = latenciesNs[(int) (n * 0.50)];
-        long p95 = latenciesNs[(int) (n * 0.95)];
-        long p99 = latenciesNs[(int) (n * 0.99)];
-        long p999 = latenciesNs[Math.min(n - 1, (int) (n * 0.999))];
-        long max = latenciesNs[n - 1];
-        double throughput = n / (totalElapsedNs / 1e9);
+    private static void printStats(String name, Histogram histogram, long totalElapsedNs) {
+        long count = histogram.getTotalCount();
+        long p50 = histogram.getValueAtPercentile(50.0);
+        long p95 = histogram.getValueAtPercentile(95.0);
+        long p99 = histogram.getValueAtPercentile(99.0);
+        long p999 = histogram.getValueAtPercentile(99.9);
+        long max = histogram.getMaxValue();
+        double throughput = count / (totalElapsedNs / 1e9);
 
         System.out.printf("%-56s | %,11.0f ops/s | p50=%6d ns | p95=%6d ns | p99=%7d ns | p99.9=%8d ns | max=%10d ns%n",
                 name, throughput, p50, p95, p99, p999, max);

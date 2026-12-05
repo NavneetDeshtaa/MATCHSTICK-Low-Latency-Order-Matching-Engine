@@ -14,6 +14,8 @@ import com.matchstick.orderbook.pipeline.DisruptorEventProcessor;
 import com.matchstick.orderbook.pipeline.EnginePartition;
 import com.matchstick.orderbook.pipeline.IngressPublisher;
 import com.matchstick.orderbook.pipeline.OrderRouter;
+import org.HdrHistogram.Histogram;
+import org.HdrHistogram.SingleWriterRecorder;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
@@ -73,6 +75,8 @@ public class MatchstickDemoServer implements AutoCloseable {
     private volatile int simulatorCrossPct = 30;
 
     private final byte[] dashboardHtmlBytes;
+    private final Histogram intervalLatencyHistogram = new Histogram(1L, 60_000_000_000L, 2);
+    private final Histogram aggregateLatencyHistogram = new Histogram(1L, 60_000_000_000L, 2);
     private ServerSocket tcpServerSocket;
     private ExecutorService connectionExecutor;
     private Thread acceptThread;
@@ -107,7 +111,8 @@ public class MatchstickDemoServer implements AutoCloseable {
                     DisruptorEventProcessor.DEFAULT_RING_BUFFER_SIZE,
                     null,
                     0L,
-                    this.marketDataPublisher
+                    this.marketDataPublisher,
+                    true
             );
             this.orderRouter.registerPartition(partition);
         }
@@ -328,10 +333,23 @@ public class MatchstickDemoServer implements AutoCloseable {
             return;
         }
         long totalOrders = 0;
+        aggregateLatencyHistogram.reset();
         for (EnginePartition p : orderRouter.getPartitions()) {
             totalOrders += p.getProcessedEventCount();
+            SingleWriterRecorder recorder = p.getLatencyRecorder();
+            if (recorder != null) {
+                intervalLatencyHistogram.reset();
+                recorder.getIntervalHistogramInto(intervalLatencyHistogram);
+                aggregateLatencyHistogram.add(intervalLatencyHistogram);
+            }
         }
-        marketDataPublisher.offerMetrics(totalOrders, totalTrades.get());
+        long p50 = aggregateLatencyHistogram.getTotalCount() > 0
+                ? aggregateLatencyHistogram.getValueAtPercentile(50.0) : 0L;
+        long p99 = aggregateLatencyHistogram.getTotalCount() > 0
+                ? aggregateLatencyHistogram.getValueAtPercentile(99.0) : 0L;
+        long p999 = aggregateLatencyHistogram.getTotalCount() > 0
+                ? aggregateLatencyHistogram.getValueAtPercentile(99.9) : 0L;
+        marketDataPublisher.offerMetrics(totalOrders, totalTrades.get(), p50, p99, p999);
     }
 
     private void simulatorTick() {

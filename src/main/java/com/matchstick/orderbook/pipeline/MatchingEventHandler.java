@@ -7,6 +7,7 @@ import com.matchstick.orderbook.model.Order;
 import com.matchstick.orderbook.model.Side;
 import com.matchstick.orderbook.persistence.AsyncFileEventLog;
 import com.matchstick.orderbook.persistence.SnapshotManager;
+import org.HdrHistogram.SingleWriterRecorder;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -15,27 +16,31 @@ import java.util.Objects;
 /**
  * Sole Disruptor consumer executing events sequentially on the single-threaded {@link MatchingEngine}.
  * Optionally appends processed events to an {@link AsyncFileEventLog}, triggers
- * periodic checkpoints via {@link SnapshotManager}, and offers non-blocking L2 depth
- * updates to {@link MarketDataPublisher} on batch boundaries.
+ * periodic checkpoints via {@link SnapshotManager}, offers non-blocking L2 depth
+ * updates to {@link MarketDataPublisher}, and records wait-free {@link SingleWriterRecorder}
+ * end-to-end hop latencies.
  */
 public class MatchingEventHandler implements EventHandler<OrderEvent> {
+
+    public static final long MAX_TRACKABLE_LATENCY_NS = 60_000_000_000L; // 60 seconds
 
     private final MatchingEngine matchingEngine;
     private final AsyncFileEventLog eventLog;
     private final SnapshotManager snapshotManager;
     private final long snapshotInterval;
     private final MarketDataPublisher marketDataPublisher;
+    private final SingleWriterRecorder latencyRecorder;
     private volatile long processedCount;
 
     public MatchingEventHandler(MatchingEngine matchingEngine) {
-        this(matchingEngine, null, null, 0L, null);
+        this(matchingEngine, null, null, 0L, null, null);
     }
 
     public MatchingEventHandler(MatchingEngine matchingEngine,
                                 AsyncFileEventLog eventLog,
                                 SnapshotManager snapshotManager,
                                 long snapshotInterval) {
-        this(matchingEngine, eventLog, snapshotManager, snapshotInterval, null);
+        this(matchingEngine, eventLog, snapshotManager, snapshotInterval, null, null);
     }
 
     public MatchingEventHandler(MatchingEngine matchingEngine,
@@ -43,11 +48,21 @@ public class MatchingEventHandler implements EventHandler<OrderEvent> {
                                 SnapshotManager snapshotManager,
                                 long snapshotInterval,
                                 MarketDataPublisher marketDataPublisher) {
+        this(matchingEngine, eventLog, snapshotManager, snapshotInterval, marketDataPublisher, null);
+    }
+
+    public MatchingEventHandler(MatchingEngine matchingEngine,
+                                AsyncFileEventLog eventLog,
+                                SnapshotManager snapshotManager,
+                                long snapshotInterval,
+                                MarketDataPublisher marketDataPublisher,
+                                SingleWriterRecorder latencyRecorder) {
         this.matchingEngine = Objects.requireNonNull(matchingEngine, "MatchingEngine cannot be null");
         this.eventLog = eventLog;
         this.snapshotManager = snapshotManager;
         this.snapshotInterval = snapshotInterval;
         this.marketDataPublisher = marketDataPublisher;
+        this.latencyRecorder = latencyRecorder;
     }
 
     @Override
@@ -88,8 +103,16 @@ public class MatchingEventHandler implements EventHandler<OrderEvent> {
             }
         }
 
+        long ingressNanoTime = event.getIngressNanoTime();
         event.clear();
         processedCount++;
+
+        if (latencyRecorder != null && ingressNanoTime > 0L) {
+            long latencyNs = System.nanoTime() - ingressNanoTime;
+            if (latencyNs >= 0L) {
+                latencyRecorder.recordValue(Math.min(latencyNs, MAX_TRACKABLE_LATENCY_NS));
+            }
+        }
 
         if (endOfBatch && marketDataPublisher != null) {
             marketDataPublisher.offerBookDepth(matchingEngine.getOrderBook());

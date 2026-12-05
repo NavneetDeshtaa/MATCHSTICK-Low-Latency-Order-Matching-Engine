@@ -57,6 +57,9 @@ public class MarketDataPublisher implements AutoCloseable {
         final long totalTrades;
         final long droppedMarketData;
         final int connectedClients;
+        final long p50LatencyNs;
+        final long p99LatencyNs;
+        final long p999LatencyNs;
 
         // Constructor for TRADE
         MarketDataEvent(String symbol, Trade trade) {
@@ -84,6 +87,9 @@ public class MarketDataPublisher implements AutoCloseable {
             this.totalTrades = 0;
             this.droppedMarketData = 0;
             this.connectedClients = 0;
+            this.p50LatencyNs = 0;
+            this.p99LatencyNs = 0;
+            this.p999LatencyNs = 0;
         }
 
         // Constructor for BOOK_DEPTH
@@ -116,10 +122,14 @@ public class MarketDataPublisher implements AutoCloseable {
             this.totalTrades = 0;
             this.droppedMarketData = 0;
             this.connectedClients = 0;
+            this.p50LatencyNs = 0;
+            this.p99LatencyNs = 0;
+            this.p999LatencyNs = 0;
         }
 
         // Constructor for METRICS
-        MarketDataEvent(long totalOrders, long totalTrades, long droppedMarketData, int connectedClients, long timestamp) {
+        MarketDataEvent(long totalOrders, long totalTrades, long droppedMarketData, int connectedClients,
+                        long p50LatencyNs, long p99LatencyNs, long p999LatencyNs, long timestamp) {
             this.kind = EventKind.METRICS;
             this.symbol = null;
             this.tradeId = 0;
@@ -144,6 +154,9 @@ public class MarketDataPublisher implements AutoCloseable {
             this.totalTrades = totalTrades;
             this.droppedMarketData = droppedMarketData;
             this.connectedClients = connectedClients;
+            this.p50LatencyNs = p50LatencyNs;
+            this.p99LatencyNs = p99LatencyNs;
+            this.p999LatencyNs = p999LatencyNs;
         }
     }
 
@@ -251,12 +264,21 @@ public class MarketDataPublisher implements AutoCloseable {
      * Non-blocking metrics publication.
      */
     public boolean offerMetrics(long totalOrders, long totalTrades) {
+        return offerMetrics(totalOrders, totalTrades, 0L, 0L, 0L);
+    }
+
+    /**
+     * Non-blocking metrics publication including live HdrHistogram latency percentiles.
+     */
+    public boolean offerMetrics(long totalOrders, long totalTrades,
+                                long p50LatencyNs, long p99LatencyNs, long p999LatencyNs) {
         if (!running) {
             return false;
         }
         long droppedTotal = getTotalDroppedCount();
         int clients = webSocketServer.getConnectedClientCount();
-        if (queue.offer(new MarketDataEvent(totalOrders, totalTrades, droppedTotal, clients, System.currentTimeMillis()))) {
+        if (queue.offer(new MarketDataEvent(totalOrders, totalTrades, droppedTotal, clients,
+                p50LatencyNs, p99LatencyNs, p999LatencyNs, System.currentTimeMillis()))) {
             return true;
         }
         droppedQueueEvents.incrementAndGet();
@@ -319,6 +341,9 @@ public class MarketDataPublisher implements AutoCloseable {
                         .append(",\"totalTrades\":").append(event.totalTrades)
                         .append(",\"droppedMarketDataFrames\":").append(event.droppedMarketData)
                         .append(",\"connectedClients\":").append(event.connectedClients)
+                        .append(",\"p50LatencyNs\":").append(event.p50LatencyNs)
+                        .append(",\"p99LatencyNs\":").append(event.p99LatencyNs)
+                        .append(",\"p999LatencyNs\":").append(event.p999LatencyNs)
                         .append(",\"timestamp\":").append(event.timestamp)
                         .append('}');
             }

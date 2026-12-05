@@ -63,10 +63,14 @@ public class DisruptorEventProcessor {
      * Must only be called by the single designated writer thread ({@link IngressPublisher}).
      */
     public long publishNewOrder(Order order) {
+        return publishNewOrder(order, 0L);
+    }
+
+    public long publishNewOrder(Order order, long ingressNanoTime) {
         long sequence = ringBuffer.next();
         try {
             OrderEvent event = ringBuffer.get(sequence);
-            event.setNewOrder(sequence, order);
+            event.setNewOrder(sequence, order, ingressNanoTime);
         } finally {
             ringBuffer.publish(sequence);
         }
@@ -78,10 +82,14 @@ public class DisruptorEventProcessor {
      * Must only be called by the single designated writer thread ({@link IngressPublisher}).
      */
     public long publishCancel(long orderId) {
+        return publishCancel(orderId, 0L);
+    }
+
+    public long publishCancel(long orderId, long ingressNanoTime) {
         long sequence = ringBuffer.next();
         try {
             OrderEvent event = ringBuffer.get(sequence);
-            event.setCancel(sequence, orderId);
+            event.setCancel(sequence, orderId, ingressNanoTime);
         } finally {
             ringBuffer.publish(sequence);
         }
@@ -93,9 +101,9 @@ public class DisruptorEventProcessor {
      */
     public long publishCommand(IngressCommand command) {
         if (command.getEventType() == OrderEventType.NEW_ORDER) {
-            return publishNewOrder(command.getOrder());
+            return publishNewOrder(command.getOrder(), command.getIngressNanoTime());
         } else {
-            return publishCancel(command.getOrderId());
+            return publishCancel(command.getOrderId(), command.getIngressNanoTime());
         }
     }
 

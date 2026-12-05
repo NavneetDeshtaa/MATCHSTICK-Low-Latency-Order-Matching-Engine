@@ -356,6 +356,14 @@
             <div class="label">Dropped WS Frames</div>
             <div id="kpiDropped" class="value">0</div>
         </div>
+        <div class="kpi">
+            <div class="label">Latency p50</div>
+            <div id="kpiP50" class="value">—</div>
+        </div>
+        <div class="kpi">
+            <div class="label">Latency p99</div>
+            <div id="kpiP99" class="value">—</div>
+        </div>
     </section>
 
     <div class="grid">
@@ -461,6 +469,10 @@
                 document.getElementById('kpiOrders').textContent = msg.totalOrders.toLocaleString();
                 document.getElementById('kpiTrades').textContent = msg.totalTrades.toLocaleString();
                 document.getElementById('kpiDropped').textContent = msg.droppedMarketDataFrames.toLocaleString();
+                if (typeof msg.p50LatencyNs === 'number' && msg.p50LatencyNs > 0) {
+                    document.getElementById('kpiP50').textContent = formatLatency(msg.p50LatencyNs);
+                    document.getElementById('kpiP99').textContent = formatLatency(msg.p99LatencyNs);
+                }
                 if (prevOrders !== null && prevMetricsTs !== null && msg.timestamp > prevMetricsTs) {
                     const dtSec = (msg.timestamp - prevMetricsTs) / 1000.0;
                     const rate = Math.max(0, Math.round((msg.totalOrders - prevOrders) / dtSec));
@@ -469,6 +481,12 @@
                 prevOrders = msg.totalOrders;
                 prevMetricsTs = msg.timestamp;
             }
+        }
+
+        function formatLatency(ns) {
+            if (ns < 1000) return ns + ' ns';
+            if (ns < 1_000_000) return (ns / 1000).toFixed(1) + ' µs';
+            return (ns / 1_000_000).toFixed(2) + ' ms';
         }
 
         function formatPrice(ticks) {

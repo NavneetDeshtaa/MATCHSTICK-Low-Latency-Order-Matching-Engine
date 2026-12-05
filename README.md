@@ -133,6 +133,7 @@ src/
 - **Fastutil `8.5.13`** (`Int2ObjectRBTreeMap`, `Long2ObjectOpenHashMap`)
 - **Agrona `1.21.2`** (`ManyToOneConcurrentArrayQueue`, `OneToOneConcurrentArrayQueue`)
 - **LMAX Disruptor `4.0.0`** (`ProducerType.SINGLE`, `BusySpinWaitStrategy`)
+- **HdrHistogram `2.2.2`** (`SingleWriterRecorder`, `Histogram` for lock-free latency percentiles)
 - **JUnit Jupiter `5.10.2`** & **AssertJ `3.25.3`** (testing)
 
 ---

@@ -15,6 +15,7 @@
         <fastutil.version>8.5.13</fastutil.version>
         <agrona.version>1.21.2</agrona.version>
         <disruptor.version>4.0.0</disruptor.version>
+        <hdrhistogram.version>2.2.2</hdrhistogram.version>
         <junit.jupiter.version>5.10.2</junit.jupiter.version>
         <assertj.version>3.25.3</assertj.version>
     </properties>
@@ -39,6 +40,13 @@
             <groupId>com.lmax</groupId>
             <artifactId>disruptor</artifactId>
             <version>${disruptor.version}</version>
+        </dependency>
+
+        <!-- HdrHistogram: Fixed-memory lock-free latency percentiles -->
+        <dependency>
+            <groupId>org.hdrhistogram</groupId>
+            <artifactId>HdrHistogram</artifactId>
+            <version>${hdrhistogram.version}</version>
         </dependency>
 
         <!-- Testing dependencies -->

@@ -15,19 +15,30 @@ public class OrderEvent {
     private OrderEventType eventType;
     private Order order;
     private long orderId;
+    private long ingressNanoTime;
 
     public void setNewOrder(long sequenceId, Order order) {
+        setNewOrder(sequenceId, order, 0L);
+    }
+
+    public void setNewOrder(long sequenceId, Order order, long ingressNanoTime) {
         this.sequenceId = sequenceId;
         this.eventType = OrderEventType.NEW_ORDER;
         this.order = order;
         this.orderId = order != null ? order.getOrderId() : 0L;
+        this.ingressNanoTime = ingressNanoTime;
     }
 
     public void setCancel(long sequenceId, long orderId) {
+        setCancel(sequenceId, orderId, 0L);
+    }
+
+    public void setCancel(long sequenceId, long orderId, long ingressNanoTime) {
         this.sequenceId = sequenceId;
         this.eventType = OrderEventType.CANCEL;
         this.order = null;
         this.orderId = orderId;
+        this.ingressNanoTime = ingressNanoTime;
     }
 
     public void clear() {
@@ -35,6 +46,7 @@ public class OrderEvent {
         this.eventType = null;
         this.order = null;
         this.orderId = 0L;
+        this.ingressNanoTime = 0L;
     }
 
     public long getSequenceId() {
@@ -51,5 +63,9 @@ public class OrderEvent {
 
     public long getOrderId() {
         return orderId;
+    }
+
+    public long getIngressNanoTime() {
+        return ingressNanoTime;
     }
 }

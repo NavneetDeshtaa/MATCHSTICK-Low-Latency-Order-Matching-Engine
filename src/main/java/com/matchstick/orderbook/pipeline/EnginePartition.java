@@ -10,6 +10,7 @@ import com.matchstick.orderbook.persistence.AsyncFileEventLog;
 import com.matchstick.orderbook.persistence.SnapshotManager;
 import com.matchstick.orderbook.pool.SequenceGenerator;
 import com.matchstick.orderbook.pool.TradePool;
+import org.HdrHistogram.SingleWriterRecorder;
 
 import java.nio.file.Path;
 import java.util.Objects;
@@ -31,6 +32,7 @@ public class EnginePartition implements AutoCloseable {
     private final IngressPublisher ingressPublisher;
     private final AsyncFileEventLog eventLog;
     private final SnapshotManager snapshotManager;
+    private final SingleWriterRecorder latencyRecorder;
 
     public EnginePartition(String instrumentId) {
         this(instrumentId, TradeListener.NO_OP, OrderLifecycleListener.NO_OP,
@@ -82,10 +84,26 @@ public class EnginePartition implements AutoCloseable {
                            Path dataDirectory,
                            long snapshotInterval,
                            MarketDataPublisher marketDataPublisher) {
+        this(instrumentId, tradeListener, lifecycleListener, ingressQueueCapacity, ringBufferSize,
+                dataDirectory, snapshotInterval, marketDataPublisher, false);
+    }
+
+    public EnginePartition(String instrumentId,
+                           TradeListener tradeListener,
+                           OrderLifecycleListener lifecycleListener,
+                           int ingressQueueCapacity,
+                           int ringBufferSize,
+                           Path dataDirectory,
+                           long snapshotInterval,
+                           MarketDataPublisher marketDataPublisher,
+                           boolean enableLatencyMetrics) {
         this.instrumentId = Objects.requireNonNull(instrumentId, "instrumentId cannot be null");
         this.orderBook = new OrderBook(instrumentId);
         this.tradePool = new TradePool();
         this.sequenceGenerator = new SequenceGenerator();
+        this.latencyRecorder = enableLatencyMetrics
+                ? new SingleWriterRecorder(1L, MatchingEventHandler.MAX_TRACKABLE_LATENCY_NS, 2)
+                : null;
 
         if (dataDirectory != null) {
             this.eventLog = new AsyncFileEventLog(instrumentId, dataDirectory);
@@ -118,7 +136,8 @@ public class EnginePartition implements AutoCloseable {
                 this.eventLog,
                 this.snapshotManager,
                 snapshotInterval,
-                marketDataPublisher
+                marketDataPublisher,
+                this.latencyRecorder
         );
         this.eventProcessor = new DisruptorEventProcessor(instrumentId, ringBufferSize, this.eventHandler);
         this.ingressPublisher = new IngressPublisher(instrumentId, ingressQueueCapacity, this.eventProcessor);
@@ -201,6 +220,10 @@ public class EnginePartition implements AutoCloseable {
 
     public SnapshotManager getSnapshotManager() {
         return snapshotManager;
+    }
+
+    public SingleWriterRecorder getLatencyRecorder() {
+        return latencyRecorder;
     }
 
     public long getProcessedEventCount() {

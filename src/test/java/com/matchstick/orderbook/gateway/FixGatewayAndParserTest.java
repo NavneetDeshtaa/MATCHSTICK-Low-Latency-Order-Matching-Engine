@@ -114,7 +114,13 @@ class FixGatewayAndParserTest {
                             && m.contains("\"price\":15000")
                             && m.contains("\"quantity\":100")), 5_000);
 
-            // 5. Verify HTTP dashboard & REST API
+            // 5. Verify METRICS WebSocket event includes live HdrHistogram latency percentiles
+            awaitCondition(() -> wsMessages.stream().anyMatch(m ->
+                    m.contains("\"type\":\"METRICS\"")
+                            && m.contains("\"p50LatencyNs\":")
+                            && !m.contains("\"p50LatencyNs\":0")), 5_000);
+
+            // 6. Verify HTTP dashboard & REST API
             HttpResponse<String> htmlResp = httpClient.send(
                     HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + httpPort + "/")).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
