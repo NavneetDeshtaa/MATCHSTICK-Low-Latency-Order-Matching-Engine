@@ -28,9 +28,7 @@ public class OrderRouter implements AutoCloseable {
     /**
      * Registers a new partition with custom listeners for the given instrument.
      */
-    public EnginePartition registerPartition(String instrumentId,
-                                             TradeListener tradeListener,
-                                             OrderLifecycleListener lifecycleListener) {
+    public EnginePartition registerPartition(String instrumentId,TradeListener tradeListener,OrderLifecycleListener lifecycleListener) {
         Objects.requireNonNull(instrumentId, "instrumentId cannot be null");
         return partitions.computeIfAbsent(instrumentId,
                 id -> new EnginePartition(id, tradeListener, lifecycleListener));
