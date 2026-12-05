@@ -78,12 +78,29 @@ MatchingEngine + OrderBook (Price-Time Priority, Maker Price Improvement, TradeP
   - Single-pass character scanner supporting pipe (`|`) and SOH (`\u0001`) delimiters with **0 heap allocations** (no regex, no `String.split`).
   - Supports `35=D` (New Order Single) and `35=F` (Order Cancel Request) across tags `11`, `41`, `55`, `44`, `38`, `54`.
   - Emits `35=8` Execution Reports: `150=0` (New), `150=2` (Fill), `150=4` (Cancelled), `150=6` (Pending Cancel), `150=8` (Rejected).
-- **Non-Blocking Market Data (`MarketDataPublisher`, `MarketDataWebSocketServer`):**
-  - Bounded Agrona MPSC queue formats `TRADE`, `BOOK_DEPTH` (top 10 bid/ask tiers), and `METRICS` JSON events.
+- **Non-Blocking Market Data & Live Telemetry (`MarketDataPublisher`, `MarketDataWebSocketServer`):**
+  - Bounded Agrona MPSC queue formats `TRADE`, `BOOK_DEPTH` (top 10 bid/ask tiers), and `METRICS` (including live `HdrHistogram` `p50`/`p99`/`p99.9` pipeline hop latencies) JSON events.
   - Pure Java NIO RFC 6455 WebSocket server (`port 8081`) with per-client bounded outbound frame queues—slow/stalled TCP zero-window consumers have frames dropped instead of exhausting JVM heap.
 - **Web Trading Terminal (`MatchstickDemoServer`, `src/main/resources/web/index.html`):**
   - Port `8080` serves both the interactive dark-themed L2 dashboard + REST API and raw pipe-delimited TCP FIX clients (`nc localhost 8080`).
-  - Includes symbol switching (`AAPL`/`BTC`), live L2 depth bars, 60 FPS `requestAnimationFrame`-batched trade ticker, manual order/FIX console, and a configurable traffic simulator (up to `500,000 orders/sec` with bounded rolling order cancellations).
+  - Includes symbol switching (`AAPL`/`BTC`), live L2 depth bars, 60 FPS `requestAnimationFrame`-batched trade ticker, live `Ops/s` & `p50`/`p99` latency KPIs, manual order/FIX console, and a configurable traffic simulator (up to `500,000 orders/sec` with bounded rolling order cancellations).
+
+---
+
+## Core Data Structures
+
+| Data Structure | Component | Purpose & Improvement |
+| :--- | :--- | :--- |
+| **`Int2ObjectRBTreeMap`** *(Fastutil)* | `OrderBook` | Sorted bid (descending) & ask (ascending) price ladders with zero `Integer` key boxing |
+| **Intrusive Doubly-Linked List** (`PriceLevel` + `OrderRef`) | `PriceLevel`, `OrderRef` | Strict FIFO time priority + $O(1)$ mid-queue cancellations without `LinkedList` node wrappers |
+| **`Long2ObjectOpenHashMap`** *(Fastutil)* | `OrderBook` | Primitive `long orderId -> OrderRef` index with zero `Long` boxing and cache-friendly open addressing |
+| **Pre-Allocated Circular Ring (`Trade[]`)** | `TradePool` | Zero-GC trade reuse (`0.00 B/match` on the matching hot path) |
+| **Agrona `ManyToOneConcurrentArrayQueue`** *(MPSC)* | `IngressPublisher`, `MarketDataPublisher` | Lock-free bounded multi-producer ingress (with spin-backpressure) & non-blocking market data fan-out |
+| **Agrona `OneToOneConcurrentArrayQueue`** *(SPSC)* | `AsyncFileEventLog` | Zero-CAS single-writer queue decoupling matching from background disk WAL writes |
+| **LMAX Disruptor `RingBuffer<OrderEvent>`** | `DisruptorEventProcessor` | Cache-padded `ProducerType.SINGLE`, `BusySpinWaitStrategy`, pre-allocated slots, and `endOfBatch` coalescing |
+| **64KB Direct `ByteBuffer` (Off-Heap)** | `AsyncFileEventLog` | Sequential batch binary WAL flushing to `FileChannel` with zero JVM-to-native buffer copies |
+| **Bounded `ArrayBlockingQueue<ByteBuffer>`** | `MarketDataWebSocketServer` | Per-client outbound frame cap (`64`) dropping frames for stalled TCP consumers to prevent OOM |
+| **`SingleWriterRecorder` / `Histogram`** *(HdrHistogram)* | `MatchingEventHandler`, `MatchstickDemoServer`, `MatchstickBenchmark` | Wait-free, fixed-memory latency percentile tracking (`p50`, `p95`, `p99`, `p99.9`) |
 
 ---
 
@@ -202,20 +219,20 @@ echo "35=D|11=101|55=AAPL|38=50|54=9" | nc localhost 8080
 
 ## Measured Benchmark Results
 
-Observed via [`MatchstickBenchmark`](file:///c:/Users/navne/OneDrive/Desktop/Matchstick/src/test/java/com/matchstick/orderbook/benchmark/MatchstickBenchmark.java) on **Java 17.0.21.1 (Windows, 12 logical CPUs)** *(note: Windows `System.nanoTime()` timer granularity is ~100 ns)*:
+Observed via [`MatchstickBenchmark`](file:///c:/Users/navne/OneDrive/Desktop/Matchstick/src/test/java/com/matchstick/orderbook/benchmark/MatchstickBenchmark.java) using `HdrHistogram` (`1 ns – 60 s`, 3 sig-figs) on **Java 17.0.21.1 (Windows, 12 logical CPUs)** *(note: Windows `System.nanoTime()` timer granularity is ~100 ns)*:
 
 | Component / Benchmark | Throughput | p50 | p99 | p99.9 | Heap Alloc |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `OrderBook.addOrder()` | 2,931,494 ops/s | 100 ns | 400 ns | 3.1 µs | — |
-| `OrderBook.cancelOrder()` ($O(1)$) | 4,873,389 ops/s | 100 ns | 500 ns | 1.3 µs | — |
-| `MatchingEngine.onNewOrder()` (Cross & Fill) | 3,039,828 ops/s | 100 ns | 300 ns | 400 ns | 0.00 B/match |
-| `synchronized` Mutex (16 threads, 400k orders) | 1,346,265 ops/s | 1.1 µs | 12.2 µs | 2.27 ms | — |
-| Disruptor Pipeline (Uncongested Hop) | 519,840 ops/s | **800 ns** | **1.8 µs** | **14.8 µs** | — |
-| Disruptor Burst (8 threads, 400k orders) | **3,216,580 ops/s** | — | — | — | — |
-| Pipeline + Async Binary WAL (50k events) | **1,309,682 events/s** | — | — | — | 35 B/event on disk |
-| Atomic Snapshot (30,000 resting orders) | 22.83 ms | — | — | — | 720,050 B file |
-| Cold Replay Recovery (50k events) | 1,249,260 events/s | — | — | — | 40.02 ms total |
-| `FixMessageParser.parse()` (500k msgs) | **5,815,813 ops/s** | 100 ns | 200 ns | 300 ns | **0 bytes total** |
+| `OrderBook.addOrder()` | 2,905,912 ops/s | 100 ns | 500 ns | 1.9 µs | — |
+| `OrderBook.cancelOrder()` ($O(1)$) | 4,150,704 ops/s | 100 ns | 400 ns | 1.8 µs | — |
+| `MatchingEngine.onNewOrder()` (Cross & Fill) | 2,778,430 ops/s | 100 ns | 400 ns | 600 ns | 0.00 B/match |
+| `synchronized` Mutex (16 threads, 400k orders) | 1,693,281 ops/s | 900 ns | 209.3 µs | 1.27 ms | — |
+| Disruptor Pipeline (Uncongested Hop) | 402,709 ops/s | **800 ns** | **2.2 µs** | **10.4 µs** | — |
+| Disruptor Burst (8 threads, 400k orders) | **3,152,729 ops/s** | — | — | — | — |
+| Pipeline + Async SPSC Binary WAL (50k events) | **866,907 events/s** | — | — | — | 35 B/event on disk |
+| Atomic Snapshot (30,000 resting orders) | 31.93 ms | — | — | — | 720,050 B file |
+| Cold Replay Recovery (50k events) | 1,086,288 events/s | — | — | — | 46.03 ms total |
+| `FixMessageParser.parse()` (500k msgs) | **2,948,421 ops/s** | 200 ns | 900 ns | 3.6 µs | **0 bytes total** |
 
 ---
 
