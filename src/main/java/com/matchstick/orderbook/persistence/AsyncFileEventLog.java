@@ -3,7 +3,7 @@ package com.matchstick.orderbook.persistence;
 import com.matchstick.orderbook.model.Side;
 import com.matchstick.orderbook.model.Trade;
 import com.matchstick.orderbook.pipeline.OrderEventType;
-import org.agrona.concurrent.ManyToOneConcurrentArrayQueue;
+import org.agrona.concurrent.OneToOneConcurrentArrayQueue;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -20,10 +20,10 @@ import java.util.function.Consumer;
 /**
  * Lossless asynchronous binary write-ahead logger.
  * <p>
- * Matching threads enqueue event and trade log records into an Agrona
- * {@link ManyToOneConcurrentArrayQueue} with spin-backpressure (guaranteeing zero drops).
- * A dedicated background writer thread drains batches and flushes them to disk
- * through a 64KB {@link ByteBuffer} over {@link FileChannel}.
+ * The partition's single matching thread enqueues event and trade log records into an Agrona
+ * {@link OneToOneConcurrentArrayQueue} (lock-free, zero-CAS SPSC) with spin-backpressure
+ * (guaranteeing zero drops). A dedicated background writer thread drains batches and flushes
+ * them to disk through a 64KB {@link ByteBuffer} over {@link FileChannel}.
  */
 public class AsyncFileEventLog implements AutoCloseable {
 
@@ -74,7 +74,7 @@ public class AsyncFileEventLog implements AutoCloseable {
     private final String instrumentId;
     private final Path eventsFile;
     private final Path tradesFile;
-    private final ManyToOneConcurrentArrayQueue<LogEntry> queue;
+    private final OneToOneConcurrentArrayQueue<LogEntry> queue;
     private final ByteBuffer eventBuffer;
     private final ByteBuffer tradeBuffer;
     private final Consumer<LogEntry> drainConsumer;
@@ -96,7 +96,7 @@ public class AsyncFileEventLog implements AutoCloseable {
         this.instrumentId = Objects.requireNonNull(instrumentId, "instrumentId cannot be null");
         this.eventsFile = Objects.requireNonNull(eventsFile, "eventsFile cannot be null");
         this.tradesFile = Objects.requireNonNull(tradesFile, "tradesFile cannot be null");
-        this.queue = new ManyToOneConcurrentArrayQueue<>(queueCapacity);
+        this.queue = new OneToOneConcurrentArrayQueue<>(queueCapacity);
         this.eventBuffer = ByteBuffer.allocateDirect(WRITE_BUFFER_SIZE);
         this.tradeBuffer = ByteBuffer.allocateDirect(WRITE_BUFFER_SIZE);
         this.drainConsumer = this::appendEntryToBuffer;

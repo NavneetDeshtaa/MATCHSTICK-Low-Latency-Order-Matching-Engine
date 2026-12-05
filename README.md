@@ -67,7 +67,7 @@ MatchingEngine + OrderBook (Price-Time Priority, Maker Price Improvement, TradeP
 - **Binary Serialization (`BinaryLogSerializer`):**
   - `events.bin`: Fixed-width **35-byte** records (`magic 0x4D | type | sequenceId | orderId | price | quantity | side | timestamp`).
   - `trades.bin`: Fixed-width **42-byte** records (`magic 0x4D | type | tradeId | buyOrderId | sellOrderId | price | quantity | timestamp`).
-- **Lossless Async WAL (`AsyncFileEventLog`):** Non-blocking Agrona MPSC queue drained by a background `event-log-writer-<symbol>` thread flushing through **64KB direct `ByteBuffer`s** onto `FileChannel` (with `force(true)` on shutdown).
+- **Lossless Async WAL (`AsyncFileEventLog`):** Non-blocking Agrona SPSC (`OneToOneConcurrentArrayQueue`) drained by a background `event-log-writer-<symbol>` thread flushing through **64KB direct `ByteBuffer`s** onto `FileChannel` (with `force(true)` on shutdown).
 - **Atomic Checkpointing (`SnapshotManager`):** Serializes point-in-time `OrderBook` state and `SequenceGenerator` markers into `snapshot.bin.tmp`, then atomically renames to `snapshot.bin` (`ATOMIC_MOVE` + `REPLACE_EXISTING`).
 - **Cold Crash Recovery & Verification (`PartitionRecovery`, `ReplayProcessor`):** Loads `snapshot.bin`, replays post-snapshot WAL events from `events.bin`, and verifies bit-for-bit trade equivalence against `trades.bin`.
 
@@ -131,7 +131,7 @@ src/
 
 - **Java 17** (OpenJDK 17) + **Maven 3.9+**
 - **Fastutil `8.5.13`** (`Int2ObjectRBTreeMap`, `Long2ObjectOpenHashMap`)
-- **Agrona `1.21.2`** (`ManyToOneConcurrentArrayQueue`)
+- **Agrona `1.21.2`** (`ManyToOneConcurrentArrayQueue`, `OneToOneConcurrentArrayQueue`)
 - **LMAX Disruptor `4.0.0`** (`ProducerType.SINGLE`, `BusySpinWaitStrategy`)
 - **JUnit Jupiter `5.10.2`** & **AssertJ `3.25.3`** (testing)
 
